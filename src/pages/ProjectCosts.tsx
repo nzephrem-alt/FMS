@@ -230,6 +230,8 @@ export default function ProjectCosts() {
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [labourFilter, setLabourFilter] = useState('All');
   const [period, setPeriod] = useState('All');
+  /** Payment status filter: All, Unpaid, Partially paid, Paid, or Not fully paid (unpaid + partially paid). */
+  const [statusFilter, setStatusFilter] = useState('All');
   const [showReversed, setShowReversed] = useState(false);
   const [viewCost, setViewCost] = useState<ProjectCost | null>(null);
   const [payFor, setPayFor] = useState<ProjectCost | null>(null);
@@ -328,13 +330,15 @@ export default function ProjectCosts() {
       const d = new Date(`${date}T00:00:00`);
       return period === 'All' || (period === 'This month' && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()) || (period === 'This year' && d.getFullYear() === now.getFullYear());
     };
+    const matchesStatus = (s: PaymentStatus) =>
+      statusFilter === 'All' || s === statusFilter || (statusFilter === 'Not fully paid' && s !== 'Paid');
     const costRows = costs.filter(c => {
       if (c.reversed !== showReversed) return false;
       const matchesText = !q || [c.id, c.projectName, c.description, c.supplier, c.reference, c.category, c.labourType ?? '', c.activity ?? ''].some(v => v.toLowerCase().includes(q));
       const matchesProject = projectFilter === 'All' || c.projectId === projectFilter;
       const matchesCategory = categoryFilter === 'All' || c.category === categoryFilter;
       const matchesLabour = labourFilter === 'All' || c.labourType === labourFilter;
-      return matchesText && matchesProject && matchesCategory && matchesLabour && inPeriod(c.date);
+      return matchesText && matchesProject && matchesCategory && matchesLabour && inPeriod(c.date) && matchesStatus(paymentStatusOf(c));
     }).map((cost): RegisterRow => ({ kind: 'cost', cost }));
     // Site labour days are never reversed here (payments are undone on the Site Labour page), so they only show with active costs.
     const labourRows = showReversed ? [] : labourDays.filter(d => {
@@ -342,15 +346,17 @@ export default function ProjectCosts() {
       const matchesProject = projectFilter === 'All' || d.projectId === projectFilter;
       const matchesCategory = categoryFilter === 'All' || categoryFilter === 'Labour';
       const matchesLabour = labourFilter === 'All' || d.types.includes(labourFilter);
-      return matchesText && matchesProject && matchesCategory && matchesLabour && inPeriod(d.date);
+      return matchesText && matchesProject && matchesCategory && matchesLabour && inPeriod(d.date) && matchesStatus(labourStatusOf(d));
     }).map((day): RegisterRow => ({ kind: 'labour', day }));
     const dateOf = (r: RegisterRow) => (r.kind === 'cost' ? r.cost.date : r.day.date);
     const createdOf = (r: RegisterRow) => (r.kind === 'cost' ? r.cost.createdAt : r.day.createdAt);
     return [...costRows, ...labourRows].sort((a, b) => dateOf(b).localeCompare(dateOf(a)) || createdOf(b).localeCompare(createdOf(a)));
-  }, [costs, labourDays, search, projectFilter, categoryFilter, labourFilter, period, showReversed]);
+  }, [costs, labourDays, search, projectFilter, categoryFilter, labourFilter, period, statusFilter, showReversed]);
 
   // Total of whatever the register is currently showing (follows every filter).
   const filteredTotal = useMemo(() => visibleRows.reduce((s, r) => s + (r.kind === 'cost' ? r.cost.amount : r.day.amount), 0), [visibleRows]);
+  // Still to pay on the rows shown (follows every filter), so "Unpaid" or "Not fully paid" shows exactly what is owed.
+  const filteredBalance = useMemo(() => visibleRows.reduce((s, r) => s + (r.kind === 'cost' ? Math.max(r.cost.amount - r.cost.amountPaid, 0) : r.day.amount - r.day.paid), 0), [visibleRows]);
   const hasAnyRecords = costs.length > 0 || labourDays.length > 0;
 
   const preview = useMemo(
@@ -519,12 +525,13 @@ export default function ProjectCosts() {
 
     <div className="panel projects-register">
       <div className="panel-heading projects-heading">
-        <div><h3>Cost register</h3><p>{visibleRows.length} record{visibleRows.length === 1 ? '' : 's'} {showReversed ? 'reversed' : 'shown'} · Total {money(filteredTotal)}</p></div>
+        <div><h3>Cost register</h3><p>{visibleRows.length} record{visibleRows.length === 1 ? '' : 's'} {showReversed ? 'reversed' : 'shown'} · Total {money(filteredTotal)}{!showReversed && filteredBalance > 0 && <> · <strong>Balance due {money(filteredBalance)}</strong></>}</p></div>
         <div className="cost-filters">
           <label className="projects-search"><Search size={15} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search costs..." /></label>
           <select value={projectFilter} onChange={e => setProjectFilter(e.target.value)} aria-label="Filter by project"><option value="All">All projects</option>{projects.map(p => <option key={p.id} value={p.id}>{p.projectName}</option>)}</select>
           <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} aria-label="Filter by category"><option value="All">All categories</option>{categories.map(c => <option key={c} value={c}>{categoryLabel(c)}</option>)}</select>
           {usedLabourTypes.length > 0 && <select value={labourFilter} onChange={e => setLabourFilter(e.target.value)} aria-label="Filter by labour type"><option value="All">All labour types</option>{usedLabourTypes.map(t => <option key={t}>{t}</option>)}</select>}
+          <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} aria-label="Filter by payment status"><option value="All">All statuses</option><option>Unpaid</option><option>Partially paid</option><option>Paid</option><option>Not fully paid</option></select>
           <select value={period} onChange={e => setPeriod(e.target.value)} aria-label="Filter by period"><option value="All">All time</option><option>This month</option><option>This year</option></select>
           <button className="projects-secondary-button" onClick={() => setShowReversed(v => !v)}>{showReversed ? <Receipt size={15} /> : <RotateCcw size={15} />} <span>{showReversed ? 'View active costs' : 'View reversed records'}</span></button>
         </div>
