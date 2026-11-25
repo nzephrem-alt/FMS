@@ -300,6 +300,8 @@ const LABOUR_CSS = `
   .sl-print .ok{color:#1a7f37;font-weight:700}
   .sl-print .no{color:#c62828;font-weight:700}
   .sl-print tfoot td{background:#d8ecd0;font-weight:700;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .sl-print tr.grp td{background:#e4efe6;font-weight:700;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .sl-print tr.grp td small{font-weight:400;margin-left:6px}
   .sl-print .act td{font-style:italic;background:#f3f6f4;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .sl-print .sl-print-sum{margin-top:10px;font-size:11px;display:flex;gap:24px}
   .sl-print .sl-sign{margin-top:36px;display:flex;gap:60px;font-size:11px}
@@ -548,6 +550,10 @@ export default function SiteLabour() {
   const printDays = printMode ? (printMode.kind === 'week' ? days.filter((d) => dayEntries(d).length > 0) : [printMode.date]) : [];
   const printEntries = weekEntries.filter((e) => printDays.includes(e.date));
   const printWorkers = workers.filter((w) => printEntries.some((e) => norm(e.worker) === w.key));
+  /** Printed workers grouped by labour category, in the same order as the weekly table. */
+  const printGroups = workerGroups
+    .map(({ category, list }) => ({ category, list: list.filter((w) => printWorkers.some((x) => x.key === w.key)) }))
+    .filter((g) => g.list.length > 0);
 
   const editorTotal = editor ? editor.rows.reduce((s, r) => s + (Number.isFinite(r.rate) ? r.rate : 0), 0) : 0;
   const editorPaid = editor ? editor.rows.filter((r) => r.paid).reduce((s, r) => s + r.rate, 0) : 0;
@@ -828,35 +834,44 @@ export default function SiteLabour() {
             <thead>
               <tr>
                 <th className="left">Worker name</th>
-                <th className="left">Labour category</th>
                 {printDays.map((d) => <th key={d}>{WEEKDAYS[(parse(d).getDay() + 6) % 7]} {longDate(d)}</th>)}
                 {printDays.length > 1 && <th>Total</th>}
               </tr>
             </thead>
             <tbody>
-              {printWorkers.map((w) => {
-                const mine = printEntries.filter((e) => norm(e.worker) === w.key);
-                return (
-                  <tr key={w.key}>
-                    <td className="left">{w.name}</td>
-                    <td className="left">{w.category}</td>
-                    {printDays.map((d) => {
-                      const e = mine.find((x) => x.date === d);
-                      return <td key={d}>{e ? <>{plain(e.rate)} <span className={e.paid ? 'ok' : 'no'}>{e.paid ? '✓' : '✗'}</span></> : ''}</td>;
-                    })}
-                    {printDays.length > 1 && <td className="right">{plain(sum(mine))}</td>}
-                  </tr>
-                );
+              {printGroups.map(({ category, list }) => {
+                const keys = new Set(list.map((w) => w.key));
+                const groupEntries = printEntries.filter((e) => keys.has(norm(e.worker)));
+                return [
+                  <tr key={`grp-${category}`} className="grp">
+                    <td className="left">{category}<small>({list.length} worker{list.length === 1 ? '' : 's'})</small></td>
+                    {printDays.map((d) => { const v = sum(groupEntries.filter((e) => e.date === d)); return <td key={d}>{v ? plain(v) : ''}</td>; })}
+                    {printDays.length > 1 && <td className="right">{plain(sum(groupEntries))}</td>}
+                  </tr>,
+                  ...list.map((w) => {
+                    const mine = printEntries.filter((e) => norm(e.worker) === w.key);
+                    return (
+                      <tr key={w.key}>
+                        <td className="left">{w.name}</td>
+                        {printDays.map((d) => {
+                          const e = mine.find((x) => x.date === d);
+                          return <td key={d}>{e ? <>{plain(e.rate)} <span className={e.paid ? 'ok' : 'no'}>{e.paid ? '✓' : '✗'}</span></> : ''}</td>;
+                        })}
+                        {printDays.length > 1 && <td className="right">{plain(sum(mine))}</td>}
+                      </tr>
+                    );
+                  }),
+                ];
               })}
               <tr className="act">
-                <td className="left" colSpan={2}>Activity</td>
+                <td className="left">Activity</td>
                 {printDays.map((d) => <td key={d}>{activityOf(d)}</td>)}
                 {printDays.length > 1 && <td />}
               </tr>
             </tbody>
             <tfoot>
               <tr>
-                <td className="left" colSpan={2}>TOTAL</td>
+                <td className="left">TOTAL</td>
                 {printDays.map((d) => <td key={d}>{plain(sum(printEntries.filter((e) => e.date === d)))}</td>)}
                 {printDays.length > 1 && <td className="right">{plain(sum(printEntries))}</td>}
               </tr>
