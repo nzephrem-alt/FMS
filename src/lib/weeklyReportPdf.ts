@@ -140,6 +140,16 @@ export async function downloadWeeklyReportPdf(r: WReport, from: string, to: stri
     );
   }
 
+  if (r.additionalWork.length) {
+    font(9.5, 'bold', INK);
+    need(10); doc.text('Additional work agreed with clients', M, y); y += 5;
+    table(
+      [{ head: 'Date', width: 14 }, { head: 'Project', width: 24 }, { head: 'Additional work', width: 40 }, { head: 'Amount', width: 22, align: 'right' }],
+      r.additionalWork.map((w) => [shortDay(w.date), w.project, `${w.description}${w.paid ? ' (paid)' : ' (not yet paid)'}`, rwf(w.amount)]),
+      { total: ['Total', '', '', rwf(r.additionalWork.reduce((s, w) => s + w.amount, 0))] },
+    );
+  }
+
   /* ---------- 2. Daily activities ---------- */
   heading('2. Daily activities');
   const dayRows: string[][] = [];
