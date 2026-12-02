@@ -7,7 +7,9 @@ import type { JournalEntry } from './ledger';
 import { projectReceiptList } from './projectReceipts';
 import { owedByPerson } from './payrollAccruals';
 
-export type WRProject = { id: string; projectName: string; client?: string; contractValue: number; totalReceived: number; status: string };
+/** Additional work agreed after the contract (already included in contractValue). */
+export type WRVariation = { date: string; description: string; amount: number; receiptId?: string };
+export type WRProject = { id: string; projectName: string; client?: string; contractValue: number; totalReceived: number; status: string; variations?: WRVariation[] };
 export type WRCost = {
   id: string; projectId: string; projectName: string; date: string; category: string; activity?: string; description: string;
   supplier: string; amount: number; amountPaid: number; notes?: string; reversed?: boolean; momoFee?: number;
@@ -34,6 +36,8 @@ export type WReport = {
   days: { date: string; rows: WRRow[] }[];
   issues: string[];
   clientReceipts: number;
+  /** Additional work agreed in the period. */
+  additionalWork: { projectId: string; project: string; date: string; description: string; amount: number; paid: boolean }[];
 };
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -139,6 +143,17 @@ export function buildReport(input: WRInput): WReport {
     sentences.push(`Client payments of ${rwf(clientReceipts)} were received ${periodWord} (${clients.slice(0, 3).join(', ')}${clients.length > 3 ? ' and others' : ''}).`);
   } else sentences.push(`No client payments were recorded ${periodWord}.`);
 
+  // Additional work agreed in the period (it raises the contract value).
+  const additionalWork = input.projects.flatMap((p) => (Array.isArray(p.variations) ? p.variations : [])
+    .filter((v) => v.date && inRange(v.date))
+    .map((v) => ({ projectId: p.id, project: p.projectName, date: v.date, description: v.description, amount: Number(v.amount) || 0, paid: !!v.receiptId })))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (additionalWork.length) {
+    const sum = additionalWork.reduce((s, w) => s + w.amount, 0);
+    const list = additionalWork.slice(0, 3).map((w) => `${w.project}: ${w.description.toLowerCase()}, ${rwf(w.amount)}${w.paid ? ', paid' : ''}`).join('; ');
+    sentences.push(`Additional work of ${rwf(sum)} was agreed with clients ${periodWord}, raising contract values (${list}${additionalWork.length > 3 ? '; and others' : ''}).`);
+  }
+
   /* ---------- issues to follow up (as at the end date) ---------- */
   const issues: string[] = [];
   // Unpaid balances on project costs, by supplier or worker.
@@ -191,6 +206,6 @@ export function buildReport(input: WRInput): WReport {
     periodLabel: periodLabelOf(from, to),
     periodWord,
     summary: sentences.join(' '),
-    projects, total, days, issues, clientReceipts,
+    projects, total, days, issues, clientReceipts, additionalWork,
   };
 }
