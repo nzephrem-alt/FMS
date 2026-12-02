@@ -64,6 +64,13 @@ export const TABLES: TableSpec[] = [
         status: PROJECT_STATUSES.includes(text(p.status)) ? text(p.status) : 'Active',
         current_phase: text(p.currentPhase),
         notes: text(p.notes),
+        // Additional work agreed after the contract (already included in contract_value).
+        variations: Array.isArray(p.variations)
+          ? p.variations.filter(isObj).map((v) => ({
+            id: text(v.id), date: text(v.date), description: text(v.description), amount: whole(v.amount),
+            ...(text(v.receiptId) ? { receiptId: text(v.receiptId) } : {}),
+          }))
+          : [],
       };
     },
     fromRow: (r) => ({
@@ -78,6 +85,7 @@ export const TABLES: TableSpec[] = [
       status: text(r.status) || 'Active',
       currentPhase: text(r.current_phase),
       notes: text(r.notes),
+      ...(Array.isArray(r.variations) && r.variations.length ? { variations: r.variations } : {}),
     }),
   },
   {
