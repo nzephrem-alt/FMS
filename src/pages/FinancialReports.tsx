@@ -24,7 +24,8 @@ type PresetId = 'week' | 'lastWeek' | 'month' | 'lastMonth' | 'quarter' | 'year'
 type CsvRow = (string | number)[];
 type Line = { code: string; name: string; amount: number };
 type Totals = Map<string, { debit: number; credit: number }>;
-type ProjectRow = { id: string; projectName: string; client: string; contractValue: number; totalReceived: number; status: string };
+type ProjectVariation = { date: string; description: string; amount: number; receiptId?: string };
+type ProjectRow = { id: string; projectName: string; client: string; contractValue: number; totalReceived: number; status: string; variations?: ProjectVariation[] };
 type InvoiceRow = { invoiceNumber: string; client: string; amount: number; dueDate: string; projectId?: string; voided?: boolean; payments?: { amount: number; date?: string }[] };
 
 const TABS: { id: TabId; label: string }[] = [
@@ -394,7 +395,9 @@ export default function FinancialReports() {
       const contract = Number(p.contractValue) || 0;
       const received = (Number(p.totalReceived) || 0) + (invoiceReceipts[p.id] ?? 0) + (directReceipts[p.id] ?? 0);
       const costs = costsByProject[p.id] ?? 0;
-      return { id: p.id, name: p.projectName, client: p.client, status: p.status, contract, received, costs, margin: received - costs };
+      // contractValue already includes additional work agreed after the contract.
+      const additional = (Array.isArray(p.variations) ? p.variations : []).reduce((s, v) => s + (Number(v.amount) || 0), 0);
+      return { id: p.id, name: p.projectName, client: p.client, status: p.status, original: contract - additional, additional, contract, received, costs, margin: received - costs };
     });
 
     // Receivables and payables by party (ledger balances as at the end date)
@@ -459,12 +462,20 @@ export default function FinancialReports() {
   const projectTotals = useMemo(() => {
     const rows = data.projectRows;
     return {
+      original: rows.reduce((s, r) => s + r.original, 0),
+      additional: rows.reduce((s, r) => s + r.additional, 0),
       contract: rows.reduce((s, r) => s + r.contract, 0),
       received: rows.reduce((s, r) => s + r.received, 0),
       costs: rows.reduce((s, r) => s + r.costs, 0),
       margin: rows.reduce((s, r) => s + r.margin, 0),
     };
   }, [data.projectRows]);
+
+  /** Every additional work item agreed up to the end date, newest first. */
+  const additionalList = useMemo(() => projects
+    .flatMap(p => (Array.isArray(p.variations) ? p.variations : []).map(v => ({ project: p.projectName, date: v.date, description: v.description, amount: Number(v.amount) || 0, paid: !!v.receiptId })))
+    .filter(w => !range.to || w.date <= range.to)
+    .sort((a, b) => b.date.localeCompare(a.date)), [projects, range.to]);
 
   const weekly = useMemo(() => (range.from && range.to && range.from <= range.to
     ? buildReport({ from: range.from, to: range.to, projects, costs, labour: labour.entries, activities: labour.activities, invoices, entries })
@@ -519,9 +530,11 @@ export default function FinancialReports() {
         ...data.outflows.map((r): CsvRow => [r.name, r.amount]),
         ['Net cash movement', data.netCash], ['Closing cash and bank', data.closing]];
     } else if (tab === 'projects') {
-      rows = [['Project ID', 'Project', 'Client', 'Status', 'Contract value', 'Cash received', 'Direct costs', 'Cash margin'],
-        ...data.projectRows.map((r): CsvRow => [r.id, r.name, r.client, r.status, r.contract, r.received, r.costs, r.margin]),
-        ['', 'Total', '', '', projectTotals.contract, projectTotals.received, projectTotals.costs, projectTotals.margin]];
+      rows = [['Project ID', 'Project', 'Client', 'Status', 'Original contract', 'Additional work', 'Revised contract', 'Cash received', 'Direct costs', 'Cash margin'],
+        ...data.projectRows.map((r): CsvRow => [r.id, r.name, r.client, r.status, r.original, r.additional, r.contract, r.received, r.costs, r.margin]),
+        ['', 'Total', '', '', projectTotals.original, projectTotals.additional, projectTotals.contract, projectTotals.received, projectTotals.costs, projectTotals.margin],
+        ...(additionalList.length ? [[] as CsvRow, ['Additional work'] as CsvRow, ['Date', 'Project', 'Description', 'Amount', 'Paid'] as CsvRow,
+          ...additionalList.map((w): CsvRow => [w.date, w.project, w.description, w.amount, w.paid ? 'Yes' : 'No'])] : [])];
     } else if (tab === 'receivables') {
       rows = [['Client balances (ledger)'], ['Client', 'Balance'], ...data.clientBalances.map((r): CsvRow => [r.name, r.amount]), [],
         ['Invoice ageing (today)'], ['Bucket', 'Invoices', 'Amount'], ...ageing.buckets.map((b): CsvRow => [b.label, b.count, b.amount]), [],
@@ -621,6 +634,16 @@ export default function FinancialReports() {
             <>
               <h4 className="rep-subhead">1. Summary</h4>
               <p className="wr-summary">{weekly.summary}</p>
+              {weekly.additionalWork.length > 0 && (
+                <div className="rep-scroll">
+                  <table className="rep-table">
+                    <thead><tr><th>Date</th><th>Project</th><th>Additional work agreed</th><th className="num">Amount</th></tr></thead>
+                    <tbody>
+                      {weekly.additionalWork.map((w, i) => <tr key={i}><td>{shortDay(w.date)}</td><td>{w.project}</td><td>{w.description}<span className="rep-sub">{w.paid ? 'Paid' : 'Not yet paid'}</span></td><td className="num">{rwf(w.amount)}</td></tr>)}
+                    </tbody>
+                  </table>
+                </div>
+              )}
               {weekly.projects.length > 0 && (
                 <div className="rep-scroll">
                   <table className="rep-table">
@@ -730,11 +753,13 @@ export default function FinancialReports() {
             <>
               <div className="rep-scroll">
                 <table className="rep-table rep-wide">
-                  <thead><tr><th>Project</th><th className="num">Contract value</th><th className="num">Cash received</th><th className="num">Direct costs</th><th className="num">Cash margin</th><th className="num">Margin %</th></tr></thead>
+                  <thead><tr><th>Project</th><th className="num">Original contract</th><th className="num">Additional work</th><th className="num">Revised contract</th><th className="num">Cash received</th><th className="num">Direct costs</th><th className="num">Cash margin</th><th className="num">Margin %</th></tr></thead>
                   <tbody>
                     {data.projectRows.map(r => (
                       <tr key={r.id} className={r.costs > r.received ? 'rep-flag' : ''}>
                         <td><strong>{r.name}</strong><div className="rep-sub">{r.id} · {r.client || 'No client'} · {r.status}</div></td>
+                        <td className="num">{fmt(r.original)}</td>
+                        <td className="num">{r.additional ? `+ ${fmt(r.additional)}` : '—'}</td>
                         <td className="num">{fmt(r.contract)}</td>
                         <td className="num">{fmt(r.received)}</td>
                         <td className="num">{fmt(r.costs)}</td>
@@ -743,13 +768,25 @@ export default function FinancialReports() {
                       </tr>
                     ))}
                     <tr className="rep-grand final">
-                      <td>Total</td><td className="num">{fmt(projectTotals.contract)}</td><td className="num">{fmt(projectTotals.received)}</td>
+                      <td>Total</td><td className="num">{fmt(projectTotals.original)}</td><td className="num">{projectTotals.additional ? `+ ${fmt(projectTotals.additional)}` : '—'}</td><td className="num">{fmt(projectTotals.contract)}</td><td className="num">{fmt(projectTotals.received)}</td>
                       <td className="num">{fmt(projectTotals.costs)}</td><td className="num">{fmt(projectTotals.margin)}</td><td className="num">{pct(projectTotals.margin, projectTotals.received)}</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <p className="rep-note">Cash received is the amount received before this system (Projects register) plus client payments on invoices up to the end date. Direct costs come from the ledger, so they only include costs recorded in this system. Cash margin is cash received minus direct costs. Rows shaded red have recorded costs above the cash received.</p>
+              {additionalList.length > 0 && <>
+                <h4 className="rep-subhead">Additional work agreed with clients</h4>
+                <div className="rep-scroll">
+                  <table className="rep-table">
+                    <thead><tr><th>Date</th><th>Project</th><th>Additional work</th><th className="num">Amount</th></tr></thead>
+                    <tbody>
+                      {additionalList.map((w, i) => <tr key={i}><td>{prettyDate(w.date)}</td><td>{w.project}</td><td>{w.description}<span className="rep-sub">{w.paid ? 'Paid' : 'Not yet paid'}</span></td><td className="num">{fmt(w.amount)}</td></tr>)}
+                      <tr className="rep-grand final"><td colSpan={3}>Total</td><td className="num">{fmt(additionalList.reduce((s, w) => s + w.amount, 0))}</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </>}
+              <p className="rep-note">Additional work is work the client asked for after the contract; it is added to the original contract to give the revised contract. Cash received is the amount received before this system (Projects register) plus client payments on invoices up to the end date. Direct costs come from the ledger, so they only include costs recorded in this system. Cash margin is cash received minus direct costs. Rows shaded red have recorded costs above the cash received.</p>
             </>
           )
         )}
