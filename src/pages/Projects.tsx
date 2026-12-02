@@ -3,17 +3,28 @@ import type { FormEvent, ReactNode } from 'react';
 import {
   Building2, Plus, Search, Pencil, Trash2, X, MapPin,
   Banknote, FolderKanban, CheckCircle2, Clock3, PauseCircle, Ban,
-  Upload, Download, FileSpreadsheet,
+  Upload, Download, FileSpreadsheet, PlusCircle,
 } from 'lucide-react';
-import { auditLog } from '../lib/ledger';
+import { auditLog, ledger } from '../lib/ledger';
+import { ACC } from '../lib/accounts';
 import { useAccess } from '../lib/access';
 import { useLedgerEntries } from '../lib/useLedger';
-import { projectReceiptTotals } from '../lib/projectReceipts';
+import { PROJECT_RECEIPT_PREFIX, projectReceiptTotals } from '../lib/projectReceipts';
 import { buildPreview, downloadProjectTemplate, readProjectFile } from '../lib/projectImport';
 import type { ImportMode, ProjectRecord, ProjectStatus } from '../lib/projectImport';
 
-type Project = ProjectRecord;
+/** Additional work agreed after the contract (a variation). It is added to the contract value. */
+type Variation = { id: string; date: string; description: string; amount: number; receiptId?: string };
+/** contractValue is the revised contract: the original contract plus all additional work. */
+type Project = ProjectRecord & { variations?: Variation[] };
 type ProjectForm = Omit<Project, 'id'>;
+type PayMethod = 'Bank transfer' | 'Cash' | 'Mobile money' | 'Cheque';
+
+const variationsOf = (p: Project): Variation[] => (Array.isArray(p.variations) ? p.variations : []);
+const variationTotal = (p: Project) => variationsOf(p).reduce((sum, v) => sum + (Number(v.amount) || 0), 0);
+const cashAccountOf = (m: PayMethod) => (m === 'Mobile money' ? ACC.mobileMoney : m === 'Cash' ? ACC.cash : ACC.bank);
+const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const blankVariation = () => ({ date: localToday(), description: '', amount: '', paid: false, method: 'Bank transfer' as PayMethod, payer: '' });
 
 const STORAGE_KEY = 'ista-fortis-projects-v1';
 const INVOICES_KEY = 'ista-fortis-invoices-v1';
@@ -119,6 +130,23 @@ const PROJECTS_CSS = `
 .projects-module .status-completed{background:#c9defb;color:#3a66ad}
 .projects-module .status-on-hold{background:#fde5c4;color:#a8691f}
 .projects-module .status-cancelled{background:#fbd6db;color:#b04a58}
+.projects-module .pj-var-sub{display:block;margin-top:3px;font-size:10.5px;font-weight:500;color:#1f7a4f}
+.projects-module .pj-var{margin-top:18px}
+.projects-module .pj-var-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.projects-module .pj-var-head h4{margin:0;font-size:13px;font-weight:600;color:var(--ink)}
+.projects-module .pj-var-add{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer}
+.projects-module .pj-var-add:hover{background:#eef8f2;color:#1f6b46}
+.projects-module .pj-var-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 14px;border-radius:12px;background:#f7faf9;margin-bottom:8px;font-size:12px}
+.projects-module .pj-var-item span{display:block;font-size:10.5px;color:var(--muted);margin-top:2px}
+.projects-module .pj-var-end{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.projects-module .pj-var-end strong{white-space:nowrap;font-variant-numeric:tabular-nums}
+.projects-module .pj-var-paid{display:inline-block;padding:2px 8px;border-radius:999px;background:#bdeed6;color:#1f6b46;font-size:10px;font-weight:600}
+.projects-module .pj-var-del{display:grid;place-items:center;width:28px;height:28px;border:1px solid var(--line);border-radius:8px;background:#fff;color:#b04a58;cursor:pointer}
+.projects-module .pj-var-del:hover{background:#fdf1f3}
+.projects-module .pj-var-empty{margin:0;font-size:11.5px;color:var(--muted)}
+.projects-module .pj-var-check{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--ink);cursor:pointer}
+.projects-module .pj-var-check input{width:16px;height:16px;accent-color:#1a9e6f}
+.projects-module .pj-var-info{margin:0 0 14px;padding:12px 14px;border-radius:12px;background:#eef8f2;color:#1f6b46;font-size:12px;line-height:1.6}
 .projects-module .project-row-actions button,.projects-module .projects-close{border-radius:10px;border:1px solid var(--line)}
 .projects-module .project-row-actions button:hover,.projects-module .projects-close:hover{background:#f1f5f4;color:var(--ink)}
 .projects-module .projects-empty-icon{background:#ebe8fb;color:#6a5bc2;border-radius:14px}
@@ -202,6 +230,10 @@ export default function Projects() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ProjectForm>(emptyForm);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
+  // Additional work (variations)
+  const [varFor, setVarFor] = useState<Project | null>(null);
+  const [varForm, setVarForm] = useState(blankVariation);
+  const [varError, setVarError] = useState('');
 
   // Excel import
   const [showImport, setShowImport] = useState(false);
@@ -254,6 +286,8 @@ export default function Projects() {
   );
   const importable = preview ? preview.counts.new + preview.counts.update : 0;
 
+  const editingProject = editingId ? projects.find(p => p.id === editingId) : undefined;
+
   const openNewForm = () => {
     setEditingId(null);
     setForm(emptyForm);
@@ -263,7 +297,8 @@ export default function Projects() {
   const openEditForm = (project: Project) => {
     setEditingId(project.id);
     const { id: _id, ...details } = project;
-    setForm(details);
+    // The form edits the original contract; additional work is kept separately and added back on save.
+    setForm({ ...details, contractValue: project.contractValue - variationTotal(project) });
     setShowForm(true);
     setSelectedProject(null);
   };
@@ -278,7 +313,9 @@ export default function Projects() {
     if (form.contractValue < 0 || form.totalReceived < 0) return;
 
     if (editingId) {
-      setProjects(current => current.map(project => project.id === editingId ? { ...form, id: editingId } : project));
+      setProjects(current => current.map(project => project.id === editingId
+        ? { ...form, id: editingId, variations: project.variations, contractValue: form.contractValue + variationTotal(project) }
+        : project));
     } else {
       const nextNumber = projects.reduce((max, project) => {
         const match = project.id.match(/^PRJ-(\d+)$/);
@@ -294,6 +331,62 @@ export default function Projects() {
     if (!window.confirm(`Delete ${project.projectName}? This removes it from this browser's project register.`)) return;
     setProjects(current => current.filter(item => item.id !== project.id));
     setSelectedProject(null);
+  };
+
+  /* ---------- additional work (variations) ---------- */
+  const openVariation = (project: Project) => { setVarForm({ ...blankVariation(), payer: project.client }); setVarError(''); setVarFor(project); };
+  const closeVariation = () => { setVarFor(null); setVarError(''); };
+
+  const saveVariation = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); if (!varFor) return; setVarError('');
+    const description = varForm.description.trim();
+    const amount = Number(varForm.amount);
+    if (!description) { setVarError('Describe the additional work.'); return; }
+    if (!Number.isInteger(amount) || amount <= 0) { setVarError('Enter the amount in whole RWF.'); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(varForm.date)) { setVarError('Choose the date it was agreed.'); return; }
+    let receiptId: string | undefined;
+    if (varForm.paid) {
+      // LEDGER: the client's payment is contract revenue on this project, posted first so it is never lost.
+      receiptId = `${PROJECT_RECEIPT_PREFIX}${Date.now()}`;
+      const payer = varForm.payer.trim() || varFor.client;
+      try {
+        ledger.post({
+          date: varForm.date, description: `Additional work: ${description}`, sourceType: 'manual', sourceId: receiptId, idempotencyKey: receiptId,
+          lines: [
+            { account: cashAccountOf(varForm.method), debit: amount, party: payer, projectId: varFor.id, memo: `Additional work: ${description}` },
+            { account: ACC.contractRevenue, credit: amount, party: payer, projectId: varFor.id, memo: `${varFor.projectName} - Additional work: ${description}` },
+          ],
+        });
+      } catch (e) { setVarError(e instanceof Error ? e.message : 'Could not record the payment in the ledger.'); return; }
+    }
+    const variation: Variation = { id: `VAR-${Date.now().toString(36)}`, date: varForm.date, description, amount, ...(receiptId ? { receiptId } : {}) };
+    const updated: Project = { ...varFor, contractValue: varFor.contractValue + amount, variations: [...variationsOf(varFor), variation] };
+    setProjects(current => current.map(p => (p.id === varFor.id ? updated : p)));
+    setSelectedProject(updated);
+    try {
+      auditLog.log({ action: 'project.variation_added', entityType: 'project', entityId: varFor.id, summary: `Additional work on ${varFor.projectName}: ${description} (${money(amount)})${receiptId ? ', paid' : ''}`, details: { ...variation } });
+    } catch (e) { console.error('Could not write the audit log:', e); }
+    setNotice(`Additional work added to ${varFor.projectName}: contract now ${money(updated.contractValue)}${receiptId ? `, and ${money(amount)} recorded as received` : ''}.`);
+    closeVariation();
+  };
+
+  const removeVariation = (project: Project, v: Variation) => {
+    const paidNote = v.receiptId ? ' The payment recorded with it is reversed too.' : '';
+    if (!window.confirm(`Remove "${v.description}" (${money(v.amount)}) from ${project.projectName}? The contract value goes back down by ${money(v.amount)}.${paidNote}`)) return;
+    if (v.receiptId) {
+      // LEDGER: reverse the payment on its own date
+      try {
+        const entries = ledger.getEntries();
+        const reversed = new Set(entries.filter(e => e.reversalOf).map(e => e.reversalOf as string));
+        entries.filter(e => e.sourceId === v.receiptId && !e.reversalOf && !reversed.has(e.id)).forEach(e => ledger.reverse(e.id, 'Additional work removed', e.date));
+      } catch (e) { window.alert(e instanceof Error ? e.message : 'Could not reverse the payment in the ledger.'); return; }
+    }
+    const updated: Project = { ...project, contractValue: project.contractValue - v.amount, variations: variationsOf(project).filter(x => x.id !== v.id) };
+    setProjects(current => current.map(p => (p.id === project.id ? updated : p)));
+    setSelectedProject(updated);
+    try {
+      auditLog.log({ action: 'project.variation_removed', entityType: 'project', entityId: project.id, summary: `Removed additional work on ${project.projectName}: ${v.description} (${money(v.amount)})`, details: { ...v } });
+    } catch (e) { console.error('Could not write the audit log:', e); }
   };
 
   /* ---------- Excel import ---------- */
@@ -328,7 +421,11 @@ export default function Projects() {
     if (!preview || importable === 0) return;
     const toAdd = preview.rows.filter(r => r.action === 'new').map(r => r.project);
     const updates = new Map(preview.rows.filter(r => r.action === 'update').map(r => [r.project.id, r.project]));
-    setProjects(current => [...current.map(p => updates.get(p.id) ?? p), ...toAdd]);
+    // An updated project keeps its additional work: the file's contract value is the original contract.
+    setProjects(current => [...current.map(p => {
+      const next = updates.get(p.id);
+      return next ? { ...next, variations: p.variations, contractValue: next.contractValue + variationTotal(p) } : p;
+    }), ...toAdd]);
     const message = `Imported ${preview.counts.new} new and updated ${preview.counts.update} existing project${preview.counts.update === 1 ? '' : 's'} from ${importMeta?.name ?? 'file'}.`;
     try {
       auditLog.log({
@@ -394,7 +491,7 @@ export default function Projects() {
                 return <tr key={project.id}>
                   <td><button className="project-name-button" onClick={() => setSelectedProject(project)}><strong>{project.projectName}</strong><span>{project.id}</span></button></td>
                   <td data-label="Client / location"><div className="project-client"><strong>{project.client}</strong><span><MapPin size={12} /> {project.location || 'Location not set'}</span></div></td>
-                  <td className="money-cell" data-label="Contract value">{money(project.contractValue)}</td>
+                  <td className="money-cell" data-label="Contract value">{money(project.contractValue)}{variationTotal(project) > 0 && <span className="pj-var-sub">incl. {money(variationTotal(project))} additional work</span>}</td>
                   <td data-label="Received"><div className="received-cell"><strong>{money(received)}</strong><div className="progress-track"><i style={{ width: `${progress}%` }} /></div><small>{progress.toFixed(0)}% received</small></div></td>
                   <td className="money-cell" data-label="Outstanding">{money(outstanding)}</td>
                   <td><span className={`project-status status-${project.status.toLowerCase().replace(' ', '-')}`}>{statusIcon(project.status)}{project.status}</span></td>
@@ -414,7 +511,7 @@ export default function Projects() {
               <label className="projects-field field-wide">Project name *<input required value={form.projectName} onChange={event => updateField('projectName', event.target.value)} placeholder="e.g. Gahanga Construction Project" /></label>
               <label className="projects-field">Client name *<input required value={form.client} onChange={event => updateField('client', event.target.value)} placeholder="Client / company" /></label>
               <label className="projects-field">Location<input value={form.location} onChange={event => updateField('location', event.target.value)} placeholder="District, sector or site" /></label>
-              <label className="projects-field">Contract value (RWF)<input type="number" min="0" step="1" value={form.contractValue || ''} onChange={event => updateField('contractValue', Number(event.target.value))} /></label>
+              <label className="projects-field">{editingProject && variationTotal(editingProject) > 0 ? 'Original contract value (RWF)' : 'Contract value (RWF)'}<input type="number" min="0" step="1" value={form.contractValue || ''} onChange={event => updateField('contractValue', Number(event.target.value))} /></label>
               <label className="projects-field">Received before using the system (RWF)<input type="number" min="0" step="1" value={form.totalReceived || ''} onChange={event => updateField('totalReceived', Number(event.target.value))} placeholder="Opening amount, without invoices" /></label>
               <label className="projects-field">Start date<input type="date" value={form.startDate} onChange={event => updateField('startDate', event.target.value)} /></label>
               <label className="projects-field">Expected completion<input type="date" value={form.expectedCompletion} onChange={event => updateField('expectedCompletion', event.target.value)} /></label>
@@ -423,6 +520,7 @@ export default function Projects() {
               <label className="projects-field field-wide">Notes<textarea rows={3} value={form.notes} onChange={event => updateField('notes', event.target.value)} placeholder="Additional project information..." /></label>
             </div>
             <p className="projects-validation" style={{ background: 'transparent', color: '#64748b' }}>Enter only money received before you started using this system. Payments recorded on client invoices are added automatically.</p>
+            {editingProject && variationTotal(editingProject) > 0 && <p className="projects-validation" style={{ background: 'transparent', color: '#1f6b46' }}>Additional work of {money(variationTotal(editingProject))} is added on top, for a revised contract of {money(form.contractValue + variationTotal(editingProject))}. Manage it from the project details.</p>}
             {form.totalReceived > form.contractValue && <p className="projects-validation">Note: receipts exceed the contract value. Please verify the amounts before saving.</p>}
             <div className="projects-form-actions"><button type="button" className="projects-cancel" onClick={() => setShowForm(false)}>Cancel</button><button type="submit" className="primary-button">{editingId ? 'Save changes' : 'Create project'}</button></div>
           </form>
@@ -435,7 +533,10 @@ export default function Projects() {
           <span className={`project-status status-${selectedProject.status.toLowerCase().replace(' ', '-')}`}>{statusIcon(selectedProject.status)}{selectedProject.status}</span>
           <div className="project-detail-grid">
             <Detail label="Client" value={selectedProject.client} /><Detail label="Location" value={selectedProject.location || 'Not specified'} />
-            <Detail label="Contract value" value={money(selectedProject.contractValue)} /><Detail label="Total received" value={money(receivedOf(selectedProject))} />
+            {variationTotal(selectedProject) > 0 ? <>
+              <Detail label="Original contract" value={money(selectedProject.contractValue - variationTotal(selectedProject))} /><Detail label="Additional work" value={`+ ${money(variationTotal(selectedProject))}`} />
+              <Detail label="Revised contract" value={money(selectedProject.contractValue)} /><Detail label="Total received" value={money(receivedOf(selectedProject))} />
+            </> : <><Detail label="Contract value" value={money(selectedProject.contractValue)} /><Detail label="Total received" value={money(receivedOf(selectedProject))} /></>}
             <Detail label="Received before system" value={money(selectedProject.totalReceived)} /><Detail label="Invoice payments" value={money(invoiceReceipts[selectedProject.id] ?? 0)} />
             <Detail label="Payments on Income page" value={money(directReceipts[selectedProject.id] ?? 0)} />
             <Detail label="Outstanding" value={money(Math.max(selectedProject.contractValue - receivedOf(selectedProject), 0))} />
@@ -443,7 +544,38 @@ export default function Projects() {
             <Detail label="Start date" value={selectedProject.startDate || 'Not specified'} /><Detail label="Expected completion" value={selectedProject.expectedCompletion || 'Not specified'} />
           </div>
           {selectedProject.notes && <div className="project-detail-notes"><strong>Notes</strong><p>{selectedProject.notes}</p></div>}
+          <div className="pj-var">
+            <div className="pj-var-head"><h4>Additional work</h4>{isAdmin && <button type="button" className="pj-var-add" onClick={() => openVariation(selectedProject)}><PlusCircle size={14} /> Add additional work</button>}</div>
+            {variationsOf(selectedProject).length === 0
+              ? <p className="pj-var-empty">None yet. Work the client asks for after the contract is added here, so the contract value grows with it.</p>
+              : [...variationsOf(selectedProject)].sort((a, b) => a.date.localeCompare(b.date)).map(v => <div key={v.id} className="pj-var-item">
+                  <div><strong>{v.description}</strong><span>{v.date}</span></div>
+                  <div className="pj-var-end">{v.receiptId && <span className="pj-var-paid">Paid</span>}<strong>+ {money(v.amount)}</strong>{isAdmin && <button type="button" className="pj-var-del" onClick={() => removeVariation(selectedProject, v)} aria-label={`Remove ${v.description}`} title="Remove"><Trash2 size={13} /></button>}</div>
+                </div>)}
+          </div>
           {isAdmin && <div className="projects-form-actions"><button className="projects-cancel" onClick={() => deleteProject(selectedProject)}>Delete project</button><button className="primary-button" onClick={() => openEditForm(selectedProject)}><Pencil size={15} /> Edit project</button></div>}
+        </section>
+      </div>}
+
+      {varFor && isAdmin && <div className="projects-modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) closeVariation(); }}>
+        <section className="projects-modal" role="dialog" aria-modal="true" aria-labelledby="variation-title" style={{ width: 'min(520px,100%)' }}>
+          <div className="projects-modal-header"><div><div className="eyebrow">{varFor.id} · {varFor.projectName}</div><h3 id="variation-title">Add additional work</h3></div><button className="projects-close" onClick={closeVariation} aria-label="Close"><X size={19} /></button></div>
+          <p className="pj-var-info">Current contract: <strong>{money(varFor.contractValue)}</strong>{Number(varForm.amount) > 0 && <> · New contract: <strong>{money(varFor.contractValue + Number(varForm.amount))}</strong></>}</p>
+          <form onSubmit={saveVariation} noValidate>
+            <div className="projects-form-grid">
+              <label className="projects-field field-wide">Description *<input value={varForm.description} onChange={event => setVarForm(f => ({ ...f, description: event.target.value }))} placeholder="e.g. Septic tank and fence" /></label>
+              <label className="projects-field">Amount (RWF) *<input type="number" min="1" step="1" value={varForm.amount} onChange={event => setVarForm(f => ({ ...f, amount: event.target.value }))} /></label>
+              <label className="projects-field">Date agreed *<input type="date" value={varForm.date} onChange={event => setVarForm(f => ({ ...f, date: event.target.value }))} /></label>
+              <label className="pj-var-check field-wide"><input type="checkbox" checked={varForm.paid} onChange={event => setVarForm(f => ({ ...f, paid: event.target.checked }))} /> The client paid for it now</label>
+              {varForm.paid && <>
+                <label className="projects-field">Received through<select value={varForm.method} onChange={event => setVarForm(f => ({ ...f, method: event.target.value as PayMethod }))}><option>Bank transfer</option><option>Cash</option><option>Mobile money</option><option>Cheque</option></select></label>
+                <label className="projects-field">Paid by<input value={varForm.payer} onChange={event => setVarForm(f => ({ ...f, payer: event.target.value }))} /></label>
+              </>}
+            </div>
+            <p className="projects-validation" style={{ background: 'transparent', color: '#64748b' }}>{varForm.paid ? 'The payment is recorded as received on this project, dated the same day. The outstanding balance stays the same.' : 'If the client pays later, record the payment on the Income page with this project selected.'}</p>
+            {varError && <p className="projects-validation" role="alert">{varError}</p>}
+            <div className="projects-form-actions"><button type="button" className="projects-cancel" onClick={closeVariation}>Cancel</button><button type="submit" className="primary-button"><PlusCircle size={15} /> Add to contract</button></div>
+          </form>
         </section>
       </div>}
 
